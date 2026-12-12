@@ -1,0 +1,8 @@
+{
+  "name": "SolarGrid Simulator",
+  "description": "Complete Photovoltaic Power Plant Engineering & SCADA Digital Twin simulating solar irradiation, DC/AC conversion, BESS storage, HV/MV substations, grid transmission, and consumer distribution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
