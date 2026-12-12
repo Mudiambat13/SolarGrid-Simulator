@@ -18,6 +18,8 @@ export interface TwinMaterialLibrary {
   fenceMat: THREE.MeshStandardMaterial;
   warningStripeMat: THREE.MeshStandardMaterial;
   windWhiteMat: THREE.MeshStandardMaterial;
+  dustParticleTex: THREE.CanvasTexture;
+  thermalTxMat: THREE.ShaderMaterial;
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -58,11 +60,9 @@ export function createTwinMaterialLibrary(
     512,
     512,
     (ctx, w, h) => {
-      // Aluminum frame border
       ctx.fillStyle = '#cbd5e1';
       ctx.fillRect(0, 0, w, h);
 
-      // Deep monocrystalline silicon background
       const grad = ctx.createLinearGradient(0, 0, w, h);
       grad.addColorStop(0, '#0a1f44');
       grad.addColorStop(0.5, '#102d63');
@@ -70,7 +70,6 @@ export function createTwinMaterialLibrary(
       ctx.fillStyle = grad;
       ctx.fillRect(10, 10, w - 20, h - 20);
 
-      // Cells (6 cols x 10 rows) with clipped wafer corners
       const cols = 6;
       const rows = 10;
       const cellW = (w - 28) / cols;
@@ -82,7 +81,6 @@ export function createTwinMaterialLibrary(
           ctx.fillStyle = (r + c) % 2 === 0 ? '#0d2655' : '#0f2b60';
           ctx.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
 
-          // Thin silver busbars
           ctx.strokeStyle = 'rgba(186, 230, 253, 0.42)';
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -93,7 +91,6 @@ export function createTwinMaterialLibrary(
           ctx.stroke();
         }
       }
-      // White backsheet grid lines
       ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
       ctx.lineWidth = 2;
       for (let c = 1; c < cols; c++) {
@@ -179,7 +176,7 @@ export function createTwinMaterialLibrary(
   );
   disposables.push(roadTex);
 
-  // 5. Corrugated container / vent louver texture
+  // 5. Corrugated container texture
   const containerTex = makeCanvasTexture(
     256,
     256,
@@ -224,6 +221,96 @@ export function createTwinMaterialLibrary(
     1
   );
   disposables.push(hazardTex);
+
+  // 7. Soft radial dust particle sprite texture
+  const dustParticleTex = makeCanvasTexture(
+    64,
+    64,
+    (ctx, w, h) => {
+      const grad = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+      grad.addColorStop(0, 'rgba(245, 194, 107, 0.95)');
+      grad.addColorStop(0.45, 'rgba(217, 155, 78, 0.55)');
+      grad.addColorStop(1, 'rgba(217, 155, 78, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    },
+    maxAniso
+  );
+  disposables.push(dustParticleTex);
+
+  // 8. FLIR Ironbow Thermal Heatmap ShaderMaterial for Power Transformer Tanks & Radiators
+  const thermalTxMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTempC: { value: 58.0 },
+      uLoadingPct: { value: 65.0 },
+      uTime: { value: 0.0 },
+      uShowHeatmap: { value: 1.0 },
+    },
+    vertexShader: `
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+
+      void main() {
+        vLocalPos = position;
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTempC;
+      uniform float uLoadingPct;
+      uniform float uTime;
+      uniform float uShowHeatmap;
+
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+
+      vec3 ironbow(float t) {
+        vec3 c0 = vec3(0.06, 0.08, 0.36); // cool blue ~30C
+        vec3 c1 = vec3(0.55, 0.08, 0.56); // purple ~50C
+        vec3 c2 = vec3(0.92, 0.25, 0.08); // orange-red ~75C
+        vec3 c3 = vec3(1.00, 0.78, 0.12); // hot amber ~95C
+        vec3 c4 = vec3(1.00, 0.98, 0.85); // critical core ~115C
+
+        vec3 col = mix(c0, c1, smoothstep(0.0, 0.28, t));
+        col = mix(col, c2, smoothstep(0.28, 0.56, t));
+        col = mix(col, c3, smoothstep(0.56, 0.82, t));
+        col = mix(col, c4, smoothstep(0.82, 1.0, t));
+        return col;
+      }
+
+      void main() {
+        // Base industrial steel shading when heatmap is off
+        vec3 viewDir = normalize(vViewPos);
+        vec3 lightDir = normalize(vec3(0.5, 0.8, 0.4));
+        float diff = max(dot(vNormal, lightDir), 0.22);
+        vec3 steelCol = vec3(0.18, 0.23, 0.30) * diff;
+
+        // Vertical oil thermal stratification (top oil is hottest) + core hotspot pulses
+        float normTemp = clamp((uTempC - 28.0) / 84.0, 0.05, 1.0);
+        float heightBias = clamp((vLocalPos.y + 1.55) / 3.1, 0.0, 1.0);
+        float bushingHotspot = exp(-length(vLocalPos.xz - vec2(0.0, 0.55)) * 0.95) * heightBias * 0.24;
+        float shimmer = 0.025 * sin(uTime * 2.6 + vLocalPos.y * 3.5 + vLocalPos.x * 2.0) * clamp(uLoadingPct / 100.0, 0.2, 1.2);
+        float thermalScore = clamp(normTemp * (0.62 + 0.45 * heightBias) + bushingHotspot + shimmer, 0.0, 1.0);
+
+        vec3 heatCol = ironbow(thermalScore);
+        // Subtle Fresnel contour for clear industrial edge readability
+        float rim = pow(1.0 - max(dot(viewDir, vNormal), 0.0), 2.5);
+        heatCol += vec3(0.18, 0.12, 0.06) * rim;
+
+        // Subtle overheating glow even in steel mode above 85C
+        float warnBlend = clamp((uTempC - 82.0) / 28.0, 0.0, 0.55);
+        vec3 offCol = mix(steelCol, heatCol, warnBlend);
+
+        vec3 finalCol = mix(offCol, heatCol * (0.72 + 0.38 * diff), uShowHeatmap);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
 
   const pvPanelMat = new THREE.MeshPhysicalMaterial({
     map: pvTex,
@@ -319,7 +406,6 @@ export function createTwinMaterialLibrary(
     color: 0x64748b,
     roughness: 0.5,
     metalness: 0.75,
-    wireframe: false,
   });
 
   const warningStripeMat = new THREE.MeshStandardMaterial({
@@ -335,6 +421,7 @@ export function createTwinMaterialLibrary(
   });
 
   disposables.push(
+    thermalTxMat,
     pvPanelMat,
     groundMat,
     gravelMat,
@@ -372,6 +459,8 @@ export function createTwinMaterialLibrary(
     fenceMat,
     warningStripeMat,
     windWhiteMat,
+    dustParticleTex,
+    thermalTxMat,
     disposables,
   };
 }

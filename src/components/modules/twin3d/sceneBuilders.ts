@@ -1,14 +1,35 @@
 import * as THREE from 'three';
 import type { TwinMaterialLibrary } from './texturesAndMaterials';
 
+export interface WeatherParticleHandles {
+  rainLines: THREE.LineSegments;
+  rainPositions: Float32Array;
+  rainCount: number;
+  dustPoints: THREE.Points;
+  dustPositions: Float32Array;
+  dustSeeds: Float32Array;
+  dustCount: number;
+}
+
+export interface DroneHandles {
+  group: THREE.Group;
+  rotors: THREE.Group[];
+  flightCurve: THREE.CatmullRomCurve3;
+}
+
 export interface SceneDynamicHandles {
   tableCoords: Array<[number, number]>;
   panelInstanced: THREE.InstancedMesh;
   torqueTubeInstanced: THREE.InstancedMesh;
+  actuatorInstanced: THREE.InstancedMesh;
   windRotorGroup: THREE.Group;
   windBeaconMat: THREE.MeshStandardMaterial;
   inverterFans: THREE.Group[];
   inverterLeds: THREE.MeshStandardMaterial[];
+  txCoolingFans: THREE.Group[];
+  txThermalLight: THREE.PointLight;
+  txThermalGlowMesh: THREE.Mesh;
+  txThermalGlowMat: THREE.MeshBasicMaterial;
   bessSocBarMesh: THREE.Mesh;
   bessSocBarMat: THREE.MeshStandardMaterial;
   energyPulses: Array<{
@@ -17,6 +38,8 @@ export interface SceneDynamicHandles {
     phaseOffset: number;
   }>;
   streetLampHeads: THREE.MeshStandardMaterial[];
+  weatherParticles: WeatherParticleHandles;
+  drone: DroneHandles;
   selectableZones: Array<{
     mesh: THREE.Object3D;
     zoneId: string;
@@ -51,11 +74,11 @@ export function buildDetailedPlantScene(
   const selectableZones: SceneDynamicHandles['selectableZones'] = [];
 
   // 1. Extended Ground + Rolling Perimeter Ridge Terrain
-  const groundGeo = new THREE.PlaneGeometry(260, 260, 40, 40);
+  const groundGeo = new THREE.PlaneGeometry(260, 260, 44, 44);
   const posAttr = groundGeo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
     const x = posAttr.getX(i);
-    const y = posAttr.getY(i); // maps to world -z after rotation
+    const y = posAttr.getY(i);
     const dist = Math.hypot(x, y);
     if (dist > 44) {
       const hill =
@@ -97,7 +120,7 @@ export function buildDetailedPlantScene(
   const fencePostPositions: Array<[number, number]> = [];
   for (let x = -32; x <= 36; x += 4) {
     fencePostPositions.push([x, -21]);
-    if (x < 0 || x > 6) fencePostPositions.push([x, 21]); // gate opening on south road
+    if (x < 0 || x > 6) fencePostPositions.push([x, 21]);
   }
   for (let z = -18; z <= 18; z += 4) {
     fencePostPositions.push([-32, z]);
@@ -116,7 +139,6 @@ export function buildDetailedPlantScene(
   scene.add(fPostInst);
   disposables.push(fPostGeo);
 
-  // Top perimeter rails
   const railGeoNS = new THREE.BoxGeometry(68, 0.06, 0.06);
   const railN = new THREE.Mesh(railGeoNS, mats.fenceMat);
   railN.position.set(2, 2.0, -21);
@@ -129,7 +151,7 @@ export function buildDetailedPlantScene(
   scene.add(railW, railE);
   disposables.push(railGeoNS, railGeoEW);
 
-  // 4. Street Lamp Poles along service road
+  // 4. Street Lamp Poles
   const streetLampHeads: THREE.MeshStandardMaterial[] = [];
   const poleGeo = new THREE.CylinderGeometry(0.06, 0.09, 4.5, 8);
   const armGeo = new THREE.BoxGeometry(0.9, 0.06, 0.08);
@@ -157,7 +179,7 @@ export function buildDetailedPlantScene(
   });
   disposables.push(poleGeo, armGeo, lampHeadGeo);
 
-  // 5. Solar PV Tracker Field (36 composite tracker tables with footings, piles, torque tubes, combiner boxes)
+  // 5. Solar PV Tracker Field (36 composite tracker tables + slewing actuators + combiner boxes)
   const tableCount = 36;
   const tableCoords: Array<[number, number]> = [];
   for (let r = 0; r < 6; r++) {
@@ -168,13 +190,15 @@ export function buildDetailedPlantScene(
 
   const footingGeo = new THREE.CylinderGeometry(0.22, 0.26, 0.25, 8);
   const postGeo = new THREE.BoxGeometry(0.16, 1.4, 0.16);
-  const torqueGeo = new THREE.CylinderGeometry(0.06, 0.06, 2.3, 8);
+  const torqueGeo = new THREE.CylinderGeometry(0.065, 0.065, 2.35, 8);
   torqueGeo.rotateX(Math.PI / 2);
+  const actuatorGeo = new THREE.BoxGeometry(0.45, 0.12, 0.18);
   const panelGeo = new THREE.BoxGeometry(3.6, 0.08, 2.35);
 
   const footingInst = new THREE.InstancedMesh(footingGeo, mats.concreteMat, tableCount);
   const postInst = new THREE.InstancedMesh(postGeo, mats.galvSteelMat, tableCount);
   const torqueTubeInstanced = new THREE.InstancedMesh(torqueGeo, mats.galvSteelMat, tableCount);
+  const actuatorInstanced = new THREE.InstancedMesh(actuatorGeo, mats.darkSteelMat, tableCount);
   const panelInstanced = new THREE.InstancedMesh(panelGeo, mats.pvPanelMat, tableCount);
 
   postInst.castShadow = !isSoftwareGl;
@@ -194,15 +218,16 @@ export function buildDetailedPlantScene(
     dummy.position.set(x, 1.48, z);
     dummy.updateMatrix();
     torqueTubeInstanced.setMatrixAt(idx, dummy.matrix);
+    actuatorInstanced.setMatrixAt(idx, dummy.matrix);
   });
   footingInst.computeBoundingSphere();
   postInst.computeBoundingSphere();
   torqueTubeInstanced.computeBoundingSphere();
+  actuatorInstanced.computeBoundingSphere();
 
   const pvFieldGroup = new THREE.Group();
-  pvFieldGroup.add(footingInst, postInst, torqueTubeInstanced, panelInstanced);
+  pvFieldGroup.add(footingInst, postInst, torqueTubeInstanced, actuatorInstanced, panelInstanced);
 
-  // DC Combiner Boxes at end of each row
   const combGeo = new THREE.BoxGeometry(0.55, 0.75, 0.35);
   const combMountGeo = new THREE.CylinderGeometry(0.05, 0.05, 1.2, 6);
   for (let r = 0; r < 6; r++) {
@@ -218,9 +243,9 @@ export function buildDetailedPlantScene(
   }
   scene.add(pvFieldGroup);
   tagSelectable(pvFieldGroup, 'pv_field', '24.55 MWp Solar PV Tracker Field', 'Champ Solaire PV 24,55 MWc', selectableZones);
-  disposables.push(footingGeo, postGeo, torqueGeo, panelGeo, combGeo, combMountGeo);
+  disposables.push(footingGeo, postGeo, torqueGeo, actuatorGeo, panelGeo, combGeo, combMountGeo);
 
-  // 6. Composite Inverter & MV Skid Stations (2 stations with cooling fans & status beacons)
+  // 6. Composite Inverter & MV Skid Stations (2 stations + step-up TX skids)
   const inverterFans: THREE.Group[] = [];
   const inverterLeds: THREE.MeshStandardMaterial[] = [];
 
@@ -248,7 +273,6 @@ export function buildDetailedPlantScene(
     vent.position.set(-0.2, 1.95, 0);
     grp.add(vent);
 
-    // Rotary Cooling Fan Assembly on right flank
     const fanShroud = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.24, 16), mats.darkSteelMat);
     fanShroud.rotation.z = Math.PI / 2;
     fanShroud.position.set(1.75, 1.5, 0);
@@ -265,7 +289,6 @@ export function buildDetailedPlantScene(
     grp.add(fanRotor);
     inverterFans.push(fanRotor);
 
-    // Status Beacon LED
     const ledMat = new THREE.MeshStandardMaterial({
       color: 0x22c55e,
       emissive: 0x22c55e,
@@ -286,7 +309,7 @@ export function buildDetailedPlantScene(
   createInverterStation(8.2, -7.2, 'INV-01');
   createInverterStation(8.2, -1.2, 'INV-02');
 
-  // 7. Composite BESS Container Yard (2 Containers + PCS + Live SOC Bar)
+  // 7. Composite BESS Container Yard
   const bessYard = new THREE.Group();
   const bessPad = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.24, 9.0), mats.concreteMat);
   bessPad.position.set(10.0, 0.26, 8.6);
@@ -308,7 +331,6 @@ export function buildDetailedPlantScene(
     roof.position.y = 2.75;
     cGrp.add(roof);
 
-    // Roof safety railing posts
     const acUnit = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.55, 1.6), mats.cabinetMat);
     acUnit.position.set(1.4, 3.05, 0);
     cGrp.add(acUnit);
@@ -317,7 +339,6 @@ export function buildDetailedPlantScene(
     bessYard.add(cGrp);
   });
 
-  // Live 3D SOC indicator bar on front container
   const socFrame = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.34, 0.12), mats.darkSteelMat);
   socFrame.position.set(10.2, 2.0, 11.96);
   bessYard.add(socFrame);
@@ -335,7 +356,7 @@ export function buildDetailedPlantScene(
   scene.add(bessYard);
   tagSelectable(bessYard, 'bess', '20 MWh BESS Storage Yard', 'Parc Stockage BESS 20 MWh', selectableZones);
 
-  // 8. Wind Turbine on Ridge (GEN-WIND-01)
+  // 8. Wind Turbine (GEN-WIND-01)
   const windGroup = new THREE.Group();
   const wBase = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.4, 0.5, 8), mats.concreteMat);
   wBase.position.y = 0.25;
@@ -367,7 +388,6 @@ export function buildDetailedPlantScene(
   hub.position.z = 0.35;
   windRotorGroup.add(hub);
 
-  // Tapered airfoil blades
   const bladeShape = new THREE.Shape();
   bladeShape.moveTo(-0.28, 0);
   bladeShape.lineTo(0.28, 0);
@@ -398,7 +418,7 @@ export function buildDetailedPlantScene(
   scene.add(windGroup);
   tagSelectable(windGroup, 'power_generation', '15 MW Wind Turbine (GEN-WIND-01)', 'Éolienne 15 MW (GEN-WIND-01)', selectableZones);
 
-  // 9. Hydroelectric Basin, Weir & Powerhouse (GEN-HYDRO-01)
+  // 9. Hydroelectric Basin & Powerhouse (GEN-HYDRO-01)
   const hydroGroup = new THREE.Group();
   const basin = new THREE.Mesh(new THREE.BoxGeometry(16, 0.3, 8.5), mats.waterMat);
   basin.position.set(0, 0.18, 0);
@@ -427,62 +447,145 @@ export function buildDetailedPlantScene(
   scene.add(hydroGroup);
   tagSelectable(hydroGroup, 'power_generation', '30 MW Hydroelectric Plant (GEN-HYDRO-01)', 'Centrale Hydraulique 30 MW', selectableZones);
 
-  // 10. HV Substation Yard (`SUB-PV-110` / `SUB-HV-220`) with Ribbed Porcelain Bushings & Radiator Banks
+  // 10. Detailed Substation Transformers (TX-HV-01 + TX-MV-01 + TX-MV-02) with Thermal Glow Heatmap
   const subGroup = new THREE.Group();
-  const txPlinth = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.3, 5.2), mats.concreteMat);
-  txPlinth.position.y = 0.15;
-  subGroup.add(txPlinth);
+  const txCoolingFans: THREE.Group[] = [];
 
-  const txTank = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.1, 2.7), mats.darkSteelMat);
-  txTank.position.y = 1.85;
+  // Stepped concrete containment bund with hazard edge
+  const txBund = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.32, 6.2), mats.concreteMat);
+  txBund.position.y = 0.16;
+  txBund.receiveShadow = true;
+  subGroup.add(txBund);
+
+  const txPit = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.08, 5.2), mats.darkSteelMat);
+  txPit.position.y = 0.34;
+  subGroup.add(txPit);
+
+  // Main TX-HV-01 Tank using FLIR Thermal Heatmap ShaderMaterial
+  const txTank = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.1, 2.8), mats.thermalTxMat);
+  txTank.position.y = 1.92;
   txTank.castShadow = !isSoftwareGl;
   subGroup.add(txTank);
 
-  // Oil Radiator Cooling Fins (Left & Right)
-  const finGeo = new THREE.BoxGeometry(0.14, 2.1, 1.4);
-  for (let i = 0; i < 6; i++) {
-    const finL = new THREE.Mesh(finGeo, mats.galvSteelMat);
-    finL.position.set(-2.65, 1.75, -0.8 + i * 0.32);
-    const finR = new THREE.Mesh(finGeo, mats.galvSteelMat);
-    finR.position.set(2.65, 1.75, -0.8 + i * 0.32);
-    subGroup.add(finL, finR);
-  }
-  disposables.push(finGeo);
+  // Tank Cover Bolt Rim & HV Turrets
+  const txLid = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.16, 3.0), mats.darkSteelMat);
+  txLid.position.y = 3.5;
+  subGroup.add(txLid);
 
-  // Oil Conservator Tank
-  const conservator = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 3.2, 14), mats.galvSteelMat);
+  // Left & Right Radiator Cooling Banks (using Thermal Shader + Forced-Air Cooling Fans!)
+  const finGeo = new THREE.BoxGeometry(0.14, 2.2, 1.55);
+  const fanBladeGeo = new THREE.BoxGeometry(0.03, 0.58, 0.11);
+  [-1, 1].forEach((side) => {
+    for (let i = 0; i < 6; i++) {
+      const fin = new THREE.Mesh(finGeo, mats.thermalTxMat);
+      fin.position.set(side * 2.75, 1.85, -0.8 + i * 0.32);
+      subGroup.add(fin);
+    }
+    // Manifold header pipe
+    const header = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 2.1, 10), mats.thermalTxMat);
+    header.rotation.x = Math.PI / 2;
+    header.position.set(side * 2.75, 3.05, 0);
+    subGroup.add(header);
+
+    // Forced-air cooling fans mounted outside radiator bank
+    [-0.5, 0.5].forEach((fz) => {
+      const shroud = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.18, 12), mats.darkSteelMat);
+      shroud.rotation.z = Math.PI / 2;
+      shroud.position.set(side * 3.02, 1.75, fz);
+      subGroup.add(shroud);
+
+      const fanRotor = new THREE.Group();
+      for (let b = 0; b < 3; b++) {
+        const blade = new THREE.Mesh(fanBladeGeo, mats.galvSteelMat);
+        blade.rotation.x = (b * Math.PI) / 3;
+        fanRotor.add(blade);
+      }
+      fanRotor.position.set(side * 3.12, 1.75, fz);
+      subGroup.add(fanRotor);
+      txCoolingFans.push(fanRotor);
+    });
+  });
+  disposables.push(finGeo, fanBladeGeo);
+
+  // Oil Conservator Tank + Buchholz Pipe + Silica Breather
+  const conservator = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 3.3, 14), mats.thermalTxMat);
   conservator.rotation.z = Math.PI / 2;
-  conservator.position.set(0, 3.95, -0.65);
+  conservator.position.set(0, 4.25, -0.75);
   subGroup.add(conservator);
 
-  // Ribbed Porcelain HV Bushings via LatheGeometry
+  const buchholzPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.9, 8), mats.galvSteelMat);
+  buchholzPipe.rotation.x = -0.35;
+  buchholzPipe.position.set(0.6, 3.85, -0.45);
+  subGroup.add(buchholzPipe);
+
+  const breather = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.5, 8), mats.copperMat);
+  breather.position.set(-1.85, 3.4, -0.75);
+  subGroup.add(breather);
+
+  // Ribbed Porcelain HV Bushings via LatheGeometry + Copper Corona Caps
   const bushPoints = [
     new THREE.Vector2(0.16, 0),
-    new THREE.Vector2(0.2, 0.25),
+    new THREE.Vector2(0.21, 0.25),
     new THREE.Vector2(0.12, 0.35),
-    new THREE.Vector2(0.19, 0.55),
+    new THREE.Vector2(0.2, 0.55),
     new THREE.Vector2(0.11, 0.65),
-    new THREE.Vector2(0.18, 0.85),
-    new THREE.Vector2(0.08, 1.25),
-    new THREE.Vector2(0.05, 1.45),
+    new THREE.Vector2(0.19, 0.85),
+    new THREE.Vector2(0.09, 1.25),
+    new THREE.Vector2(0.05, 1.5),
   ];
   const bushGeo = new THREE.LatheGeometry(bushPoints, 12);
   disposables.push(bushGeo);
-  [-1.25, 0, 1.25].forEach((bx) => {
+  [-1.35, 0, 1.35].forEach((bx) => {
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.35, 12), mats.thermalTxMat);
+    turret.position.set(bx, 3.68, 0.65);
     const bush = new THREE.Mesh(bushGeo, mats.porcelainMat);
-    bush.position.set(bx, 3.4, 0.65);
-    subGroup.add(bush);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), mats.copperMat);
-    cap.position.set(bx, 4.88, 0.65);
-    subGroup.add(cap);
+    bush.position.set(bx, 3.85, 0.65);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), mats.copperMat);
+    cap.position.set(bx, 5.38, 0.65);
+    subGroup.add(turret, bush, cap);
   });
 
-  // 3-Phase Live-Tank Circuit Breakers & Busbar Portal
+  // Front LV/MV Control Marshalling Cabinet + Copper Grounding Straps
+  const marshallingBox = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 0.55), mats.cabinetMat);
+  marshallingBox.position.set(0, 1.5, 1.65);
+  const groundStrap = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.4, 0.08), mats.copperMat);
+  groundStrap.position.set(-1.9, 1.0, 1.44);
+  subGroup.add(marshallingBox, groundStrap);
+
+  // Secondary MV Step-Up Pad Transformers alongside TX-HV-01
+  [-4.4, 4.4].forEach((mx) => {
+    const mvTank = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.7, 1.4), mats.thermalTxMat);
+    mvTank.position.set(mx, 1.15, 2.2);
+    mvTank.castShadow = !isSoftwareGl;
+    const mvBush = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.6, 8), mats.porcelainMat);
+    mvBush.position.set(mx, 2.25, 2.2);
+    subGroup.add(mvTank, mvBush);
+  });
+
+  // Thermal Heatmap Glow Halo PointLight + Soft Volumetric Aura Mesh
+  const txThermalLight = new THREE.PointLight(0xff6b1a, 2.2, 16);
+  txThermalLight.position.set(0, 4.2, 0.4);
+  subGroup.add(txThermalLight);
+
+  const txThermalGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xff6b1a,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const txThermalGlowGeo = new THREE.SphereGeometry(4.2, 18, 14);
+  const txThermalGlowMesh = new THREE.Mesh(txThermalGlowGeo, txThermalGlowMat);
+  txThermalGlowMesh.position.set(0, 2.4, 0);
+  subGroup.add(txThermalGlowMesh);
+  disposables.push(txThermalGlowMat, txThermalGlowGeo);
+
+  // 3-Phase Live-Tank Circuit Breakers & Surge Arresters
   [-1.8, 0, 1.8].forEach((px) => {
     const stand = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.6, 0.28), mats.galvSteelMat);
-    stand.position.set(px, 0.95, 4.2);
+    stand.position.set(px, 0.95, 4.5);
     const pole = new THREE.Mesh(bushGeo, mats.porcelainMat);
-    pole.position.set(px, 1.75, 4.2);
+    pole.position.set(px, 1.75, 4.5);
     subGroup.add(stand, pole);
   });
 
@@ -499,9 +602,9 @@ export function buildDetailedPlantScene(
 
   subGroup.position.set(20.5, 0.14, -7.0);
   scene.add(subGroup);
-  tagSelectable(subGroup, 'substations', 'HV Substation SUB-PV-110 (TX-HV-01)', 'Poste HTB SUB-PV-110 (TX-HV-01)', selectableZones);
+  tagSelectable(subGroup, 'substations', 'HV Substation SUB-PV-110 (TX-HV-01 Thermal)', 'Poste HTB SUB-PV-110 (Thermographie)', selectableZones);
 
-  // 11. Lattice Transmission Pylons & Overhead Catenary Conductors + Animated Power Flow Pulses
+  // 11. Lattice Transmission Pylons & Overhead Catenary Conductors + Energy Pulses
   const createPylon = (x: number, z: number) => {
     const pGrp = new THREE.Group();
     const legOffsets = [
@@ -543,7 +646,6 @@ export function buildDetailedPlantScene(
   createPylon(33.5, 5.2);
   createPylon(49.0, 5.2);
 
-  // Catenary 3-phase conductors from Substation gantry -> Pylon 1 -> Pylon 2 -> Pylon 3
   const energyPulses: SceneDynamicHandles['energyPulses'] = [];
   const pulseGeo = new THREE.SphereGeometry(0.18, 10, 10);
   const pulseMat = new THREE.MeshStandardMaterial({
@@ -565,7 +667,7 @@ export function buildDetailedPlantScene(
       const a = pts[s];
       const b = pts[s + 1];
       const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-      mid.y -= 0.75; // realistic cable sag
+      mid.y -= 0.75;
       const curve = new THREE.CatmullRomCurve3([a, mid, b]);
       const wireGeo = new THREE.TubeGeometry(curve, 16, 0.035, 6, false);
       disposables.push(wireGeo);
@@ -613,18 +715,145 @@ export function buildDetailedPlantScene(
   scene.add(ctrlGrp);
   tagSelectable(ctrlGrp, 'scada_dashboard', 'SCADA Control & Telemetry Building', 'Bâtiment Contrôle SCADA / RTU', selectableZones);
 
+  // 13. Dynamic Weather Particle Systems (Rain Streaks + Dust/Sandstorm Grains)
+  const rainCount = 1200;
+  const rainPositions = new Float32Array(rainCount * 6); // 2 vertices per streak
+  for (let i = 0; i < rainCount; i++) {
+    const rx = (Math.random() - 0.5) * 90;
+    const ry = Math.random() * 34;
+    const rz = (Math.random() - 0.5) * 70;
+    const idx = i * 6;
+    rainPositions[idx] = rx;
+    rainPositions[idx + 1] = ry;
+    rainPositions[idx + 2] = rz;
+    rainPositions[idx + 3] = rx - 0.15;
+    rainPositions[idx + 4] = ry - 1.15;
+    rainPositions[idx + 5] = rz;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  const rainMat = new THREE.LineBasicMaterial({
+    color: 0x93c5fd,
+    transparent: true,
+    opacity: 0.55,
+  });
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.frustumCulled = false;
+  rainLines.visible = false;
+  scene.add(rainLines);
+  disposables.push(rainGeo, rainMat);
+
+  const dustCount = 950;
+  const dustPositions = new Float32Array(dustCount * 3);
+  const dustSeeds = new Float32Array(dustCount);
+  for (let i = 0; i < dustCount; i++) {
+    dustPositions[i * 3] = (Math.random() - 0.5) * 95;
+    dustPositions[i * 3 + 1] = 0.4 + Math.random() * 14;
+    dustPositions[i * 3 + 2] = (Math.random() - 0.5) * 75;
+    dustSeeds[i] = Math.random() * Math.PI * 2;
+  }
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+  const dustMat = new THREE.PointsMaterial({
+    map: mats.dustParticleTex,
+    size: 1.45,
+    transparent: true,
+    opacity: 0.7,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const dustPoints = new THREE.Points(dustGeo, dustMat);
+  dustPoints.frustumCulled = false;
+  dustPoints.visible = false;
+  scene.add(dustPoints);
+  disposables.push(dustGeo, dustMat);
+
+  // 14. Inspection Quadcopter Drone (for Drone View flyover patrol)
+  const droneGroup = new THREE.Group();
+  const droneBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.28, 1.35), mats.darkSteelMat);
+  droneGroup.add(droneBody);
+
+  const gimbal = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), mats.copperMat);
+  gimbal.position.set(0, -0.24, 0.35);
+  droneGroup.add(gimbal);
+
+  const droneLedMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+  const droneLed = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), droneLedMat);
+  droneLed.position.set(0, 0.18, -0.55);
+  droneGroup.add(droneLed);
+  disposables.push(droneLedMat);
+
+  const droneRotors: THREE.Group[] = [];
+  const rotorArmGeo = new THREE.BoxGeometry(1.15, 0.07, 0.09);
+  const droneBladeGeo = new THREE.BoxGeometry(0.75, 0.02, 0.07);
+  [
+    [-0.65, 0.65],
+    [0.65, 0.65],
+    [-0.65, -0.65],
+    [0.65, -0.65],
+  ].forEach(([ax, az]) => {
+    const arm = new THREE.Mesh(rotorArmGeo, mats.galvSteelMat);
+    arm.position.set(ax * 0.5, 0.04, az * 0.5);
+    arm.rotation.y = Math.atan2(ax, az);
+    droneGroup.add(arm);
+
+    const rotor = new THREE.Group();
+    const b1 = new THREE.Mesh(droneBladeGeo, mats.cabinetMat);
+    const b2 = new THREE.Mesh(droneBladeGeo, mats.cabinetMat);
+    b2.rotation.y = Math.PI / 2;
+    rotor.add(b1, b2);
+    rotor.position.set(ax, 0.14, az);
+    droneGroup.add(rotor);
+    droneRotors.push(rotor);
+  });
+  disposables.push(rotorArmGeo, droneBladeGeo);
+
+  const flightCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-24, 11.5, 14),
+      new THREE.Vector3(-14, 10.5, -14),
+      new THREE.Vector3(-4, 17.5, -24),
+      new THREE.Vector3(18, 12.5, -14),
+      new THREE.Vector3(26, 13.5, 6),
+      new THREE.Vector3(10, 9.5, 14),
+      new THREE.Vector3(-8, 9.0, 20),
+    ],
+    true
+  );
+  droneGroup.position.copy(flightCurve.getPointAt(0));
+  scene.add(droneGroup);
+
   return {
     tableCoords,
     panelInstanced,
     torqueTubeInstanced,
+    actuatorInstanced,
     windRotorGroup,
     windBeaconMat,
     inverterFans,
     inverterLeds,
+    txCoolingFans,
+    txThermalLight,
+    txThermalGlowMesh,
+    txThermalGlowMat,
     bessSocBarMesh,
     bessSocBarMat,
     energyPulses,
     streetLampHeads,
+    weatherParticles: {
+      rainLines,
+      rainPositions,
+      rainCount,
+      dustPoints,
+      dustPositions,
+      dustSeeds,
+      dustCount,
+    },
+    drone: {
+      group: droneGroup,
+      rotors: droneRotors,
+      flightCurve,
+    },
     selectableZones,
     disposables,
   };
